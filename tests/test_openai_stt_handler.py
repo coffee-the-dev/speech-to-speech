@@ -370,6 +370,23 @@ def test_explicit_auto_removes_setup_language_from_stt_request(monkeypatch):
     assert handler.language == "en"
 
 
+def test_transcription_prompt_is_sent_with_every_request(monkeypatch):
+    """A configured prompt (the assistant's name, say) goes with each transcription request, trimmed."""
+    handler = _handler(monkeypatch, prompt=" Reachy ")
+    _FakeOperation.results = [HttpTranscriptionResult(text="Reachy, look")]
+
+    assert list(handler.process(_audio())) == []
+    handler._final_thread.join(timeout=1)
+
+    assert _FakeOperation.instances[-1].kwargs["extra_fields"]["prompt"] == "Reachy"
+
+
+def test_a_prompt_is_rejected_with_the_nemotron_profile(monkeypatch):
+    """Nemotron builds its own prompt from context terms; a transcription prompt would be silently ignored."""
+    with pytest.raises(ValueError, match="transcription profile"):
+        _handler(monkeypatch, profile="nemotron", model="m", prompt="Reachy")
+
+
 def test_mid_turn_session_update_applies_to_pending_stt_request(monkeypatch):
     handler = _handler(monkeypatch, language="en")
     config = RuntimeConfig(

@@ -23,6 +23,11 @@ class OpenAICompatibleSTTHandlerArguments:
     openai_stt_language: Optional[str] = option(
         None, "Optional ISO language hint sent with each transcription request."
     )
+    openai_stt_prompt: Optional[str] = option(
+        None,
+        "Optional text sent as the prompt of each transcription request (transcription profile): names and words "
+        "the recogniser should expect, such as the assistant's name. The nemotron profile uses context terms instead.",
+    )
     openai_stt_response_format: str = option(
         "json", "Transcription response format. The adapter supports json and text."
     )

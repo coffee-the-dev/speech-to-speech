@@ -291,6 +291,7 @@ class OpenAICompatibleSTTHandler(BaseSTTHandler):
         max_output_tokens: int = 384,
         instruction: str = "",
         drop_filler_only: bool = False,
+        prompt: str | None = None,
     ) -> None:
         if profile not in {"transcription", "nemotron"}:
             raise ValueError("OpenAI-compatible STT profile must be 'transcription' or 'nemotron'")
@@ -298,6 +299,8 @@ class OpenAICompatibleSTTHandler(BaseSTTHandler):
             raise ValueError("STT instruction and recognition context require the nemotron profile")
         if profile == "transcription" and drop_filler_only:
             raise ValueError("STT drop_filler_only requires the nemotron profile")
+        if profile == "nemotron" and prompt:
+            raise ValueError("STT prompt requires the transcription profile; use context_terms with nemotron")
         if context_terms is not None and not isinstance(context_terms, (list, tuple)):
             raise ValueError("STT context_terms must be a list of nonempty strings")
         if profile == "nemotron" and (response_format != "json" or not model or gen_kwargs):
@@ -322,6 +325,7 @@ class OpenAICompatibleSTTHandler(BaseSTTHandler):
         self.profile = profile
         self.recognition_context = recognition_context.strip()
         self.context_terms = tuple(context_terms or ())
+        self.prompt = (prompt.strip() or None) if prompt else None
         self.max_output_tokens = max_output_tokens
         self.instruction = instruction.strip()
         self.drop_filler_only = drop_filler_only
@@ -733,6 +737,8 @@ class OpenAICompatibleSTTHandler(BaseSTTHandler):
                 max_output_tokens=self.max_output_tokens,
             )
         extra_fields = self.gen_kwargs.copy()
+        if self.prompt:
+            extra_fields["prompt"] = self.prompt
         if not use_setup_language:
             extra_fields.pop("language", None)
             extra_fields.pop("languages[]", None)
