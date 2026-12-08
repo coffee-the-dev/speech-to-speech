@@ -468,6 +468,8 @@ class AudioHandler(RealtimeBaseHandler):
                 event_id=self._next_event_id(),
                 audio_start_ms=event.audio_start_ms,
                 item_id=input_item_id,
+                # Extension field: tells the client this speech must not cut the reply it is playing.
+                **({} if event.interrupt_response else {"interrupt_response": False}),
             )
         )
         return events

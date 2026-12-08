@@ -70,6 +70,13 @@ class VADHandlerArguments:
         float("inf"),
         "Maximum length of one speech segment, in ms. A longer segment is discarded (logged at INFO), not split. Default is infinite (no limit).",
     )
+    max_turn_ms: float = option(
+        float("inf"),
+        "Once one continuous stretch of speech in a turn reaches this many ms, the turn is ended and answered as if "
+        "the user had paused; the speech that continues starts a new turn that does not interrupt that answer. "
+        "Unlike max_speech_ms, it never discards speech. Requires the silero VAD. Default is infinite (turns end "
+        "only on a pause).",
+    )
     speech_pad_ms: int = option(
         500,
         "Amount of audio retained before VAD triggers and prepended to detected speech segments. Once speech is detected, audio continues to be kept until VAD declares the segment done. Measured in milliseconds. Default is 500 ms.",

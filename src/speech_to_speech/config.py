@@ -305,7 +305,11 @@ def _settings(
                 _error(document, location, "Provide the required field.")
         else:
             value = supplied[name]
-            if config_type.__name__ == "VADHandlerArguments" and name == "max_speech_ms" and value is None:
+            if (
+                config_type.__name__ == "VADHandlerArguments"
+                and name in ("max_speech_ms", "max_turn_ms")
+                and value is None
+            ):
                 value = float("inf")
             else:
                 value = _value(document, value, hints[name], location, environ)

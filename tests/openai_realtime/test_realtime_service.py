@@ -3134,6 +3134,13 @@ class TestResponseDoneOutputItems:
         assert message.id == transcript_event.item_id
         assert message.id != speech_event.item_id
 
+    def test_speech_started_json_flags_only_non_interrupting_speech(self, dispatch):
+        def started_json(event):
+            return next(e.model_dump() for e in dispatch(event) if isinstance(e, InputAudioBufferSpeechStartedEvent))
+
+        assert started_json(SpeechStartedEvent(interrupt_response=False))["interrupt_response"] is False
+        assert "interrupt_response" not in started_json(SpeechStartedEvent())
+
     def test_cancelled_response_preserves_completed_function_call(self, dispatch, service, conn_id):
         dispatch(
             AssistantOutputEvent(

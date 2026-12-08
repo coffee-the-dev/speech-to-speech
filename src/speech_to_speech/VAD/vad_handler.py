@@ -43,6 +43,8 @@ class _PendingShortSegment:
 # held for stitching, so sub-threshold bursts cannot sum past the speech-start
 # threshold and fire a false barge-in.
 _SHORT_SEGMENT_MIN_FRAGMENT_MS = 100
+# Speech that starts this long after a cut, beyond the silence that ends a turn, is a new turn.
+_CUT_IN_RESUME_SLACK_MS = 300
 
 
 # Optional import for audio enhancement
@@ -58,6 +60,12 @@ except (ImportError, ModuleNotFoundError) as e:
 class VADHandler(BaseHandler[VADIn, VADOut]):
     """Emit speech audio at segment end, with optional cumulative snapshots during capture."""
 
+    max_turn_ms: float = float("inf")
+    # Audio time of the last cut in, until the next speech trigger decides whether it continues it.
+    _cut_in_audio_ms: int | None = None
+    # The segment now triggered continues the speech a cut in ended; its start must not interrupt.
+    _continues_cut = False
+
     def setup(
         self,
         should_listen: Event,
@@ -69,6 +77,7 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
         barge_in_ms: int = 0,
         min_speech_continuation_ms: int = 192,
         max_speech_ms: float = float("inf"),
+        max_turn_ms: float = float("inf"),
         speech_pad_ms: int = 30,
         audio_enhancement: bool = False,
         enable_realtime_transcription: bool = False,
@@ -109,6 +118,10 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
             raise ValueError("Idle turn-opening settings require min_confident_speech_ms > 0")
         if vad != "silero" and min_confident_speech_ms > 0:
             raise ValueError("min_confident_speech_ms requires the silero VAD, which reports speech probabilities")
+        if max_turn_ms <= 0:
+            raise ValueError("max_turn_ms must be greater than 0")
+        if vad != "silero" and max_turn_ms != float("inf"):
+            raise ValueError("max_turn_ms requires the silero VAD")
         self.min_confident_speech_ms = min_confident_speech_ms
         self.idle_after_s = idle_after_s
         self.idle_min_speech_ms = idle_min_speech_ms
@@ -128,6 +141,7 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
             min_speech_continuation_ms,
         )
         self.max_speech_ms = max_speech_ms
+        self.max_turn_ms = max_turn_ms
         self.enable_realtime_transcription = enable_realtime_transcription
         self.realtime_processing_pause = realtime_processing_pause
         self.text_output_queue = text_output_queue
@@ -368,6 +382,14 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
             self._speculative_raw_audio_prefix = None
             self._speculative_speaker_prefix = None
         return turn_id, revision, reopened
+
+    def _cut_in_due(self) -> bool:
+        return (
+            self.max_turn_ms != float("inf")
+            and self._speech_started_emitted
+            and self.iterator.triggered
+            and self._speech_buffer_duration_ms() >= self.max_turn_ms
+        )
 
     def _current_turn_metadata(self) -> tuple[str | None, int | None]:
         return self.speculative_turns.current_turn()
@@ -668,8 +690,25 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
         was_triggered = self.iterator.triggered
         received_at_s = time.perf_counter()
         vad_output = self.iterator(torch.from_numpy(audio_float32))
+        cut_in = vad_output is None and self._cut_in_due()
+        if cut_in:
+            turn_id, turn_revision = self._current_turn_metadata()
+            logger.info(
+                "VAD: cut in after %.0fms of continuous speech (turn=%s rev=%s)",
+                self._speech_buffer_duration_ms(),
+                turn_id,
+                turn_revision,
+            )
+            vad_output = self.iterator.force_end_utterance()
+            self._cut_in_audio_ms = self._audio_ms
         decision_at_s = time.perf_counter()
         is_triggered_now = self.iterator.triggered
+        if vad_output is not None:
+            self._continues_cut = False
+        elif is_triggered_now and not was_triggered and self._cut_in_audio_ms is not None:
+            resume_window_ms = self.iterator.min_silence_samples / self.sample_rate * 1000 + _CUT_IN_RESUME_SLACK_MS
+            self._continues_cut = self._audio_ms - self._cut_in_audio_ms <= resume_window_ms
+            self._cut_in_audio_ms = None
 
         if (
             getattr(self, "streaming_stt_sink", None) is not None
@@ -747,8 +786,10 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
                             turn_id=turn_id,
                             turn_revision=turn_revision,
                             reopened=reopened,
+                            interrupt_response=not self._continues_cut,
                         )
                     )
+                self._continues_cut = False
                 self._notify_streaming_turn(turn_id, turn_revision)
         elif not is_triggered_now and vad_output is None:
             self._discard_expired_pending_short_segment()
@@ -768,7 +809,7 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
             self._last_log_time = now
 
         # Emit requested snapshots or finalize a detected speech segment.
-        yield from self._process_realtime(vad_output, runtime_config, received_at_s, decision_at_s)
+        yield from self._process_realtime(vad_output, runtime_config, received_at_s, decision_at_s, cut_in=cut_in)
 
     def _process_realtime(
         self,
@@ -776,6 +817,8 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
         runtime_config: RuntimeConfig | None = None,
         received_at_s: float | None = None,
         decision_at_s: float | None = None,
+        *,
+        cut_in: bool = False,
     ) -> Iterator[VADOut]:
         """Emit cumulative progressive snapshots and handle detected speech ends."""
         window_samples = getattr(self, "transcription_window_samples", None)
@@ -1006,6 +1049,10 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
                     processing_delay_ms=processing_delay_ms,
                     finalized_at=finalized_at,
                 )
+                if cut_in:
+                    # Commit now: the speech that goes on starts a new turn, which would
+                    # otherwise make this one stale and drop its answer.
+                    self.speculative_turns.gate(turn_id, turn_revision, hold_for_grace=False, commit=True)
                 # Queue the provider boundary before yielding downstream. The
                 # next microphone chunk can then never overtake this commit.
                 self._commit_streaming_turn(turn_id, turn_revision)
@@ -1080,6 +1127,8 @@ class VADHandler(BaseHandler[VADIn, VADOut]):
         self._total_samples = 0
         self._last_accept_audio_ms = 0
         self._speech_started_emitted = False
+        self._cut_in_audio_ms = None
+        self._continues_cut = False
         self._speculative_audio_prefix = None
         self._last_window_snapshot_samples = 0
         self._window_check_after_samples = 0

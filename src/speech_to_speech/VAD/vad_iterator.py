@@ -128,12 +128,20 @@ class VADIterator(SpeechBuffer):
                 # End of speech: keep the final low-confidence chunks that were
                 # observed before VAD decided the utterance was done.
                 self.last_speech_end_sample = self.temp_end - window_size_samples
-                self.temp_end = 0
-                spoken_utterance = self._end_utterance()
-                self.last_utterance_confident_speech_samples = self.confident_speech_samples
-                self.confident_speech_samples = 0
-                self.model.reset_states()
-                self._model_idle_samples = 0
-                return spoken_utterance
+                return self._finish_utterance()
 
         return None
+
+    def force_end_utterance(self) -> list[torch.Tensor]:
+        """End the triggered utterance now, so speech that goes on is detected as a new one."""
+        self.last_speech_end_sample = self.current_sample
+        return self._finish_utterance()
+
+    def _finish_utterance(self) -> list[torch.Tensor]:
+        self.temp_end = 0
+        spoken_utterance = self._end_utterance()
+        self.last_utterance_confident_speech_samples = self.confident_speech_samples
+        self.confident_speech_samples = 0
+        self.model.reset_states()
+        self._model_idle_samples = 0
+        return spoken_utterance
