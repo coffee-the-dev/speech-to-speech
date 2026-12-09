@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 logger = logging.getLogger(__name__)
 REQUEST_ID_HEADER = "X-Speech-Request-Id"
@@ -64,7 +64,15 @@ class HttpRequestTrace:
     request_id: str = field(default_factory=lambda: uuid4().hex, init=False)
 
     def headers(self) -> dict[str, str]:
-        return {REQUEST_ID_HEADER: self.request_id}
+        headers = {REQUEST_ID_HEADER: self.request_id}
+        context = self.context
+        if context.stage == "llm" and context.session_id is not None:
+            # LiteLLM proxies map langfuse_* headers onto Langfuse trace metadata: one trace per
+            # spoken turn (revisions and tool follow-ups included), one Langfuse session per connection.
+            headers["langfuse_session_id"] = context.session_id
+            if context.turn_id is not None:
+                headers["langfuse_trace_id"] = uuid5(NAMESPACE_URL, f"{context.session_id}/{context.turn_id}").hex
+        return headers
 
     def dispatch(self) -> None:
         # Dispatch/selection never claims that a worker received or finished work.
