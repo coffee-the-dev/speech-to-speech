@@ -70,6 +70,7 @@ def test_trace_headers_are_per_call_and_preserve_authentication(caplog):
         "Authorization": original_headers["Authorization"],
         "X-S2S-API-Key": "",
         REQUEST_ID_HEADER: first.request_id,
+        "langfuse_session_id": "session-one",
     }
     first.dispatch()
     assert records(caplog)[0]["request_id"] == first.request_id
@@ -336,18 +337,24 @@ def test_llm_calls_attach_independent_ids_without_changing_shared_client(monkeyp
         for session in ("session-one", "session-two"):
             config = owned_config(session)
             config.chat.add_item(make_user_message("synthetic input"))
-            request = GenerateResponseRequest(runtime_config=config, turn_id="turn_1", turn_revision=0)
-            if backend == "responses-audio":
-                request.audio = np.zeros(160, dtype=np.float32)
-                request.audio_sample_rate = 16_000
-            list(handler.process(request))
+            # Two revisions of one spoken turn.
+            for revision in (0, 1):
+                request = GenerateResponseRequest(runtime_config=config, turn_id="turn_1", turn_revision=revision)
+                if backend == "responses-audio":
+                    request.audio = np.zeros(160, dtype=np.float32)
+                    request.audio_sample_rate = 16_000
+                list(handler.process(request))
         dispatches = records(caplog, "speech_http_dispatch")
-        assert len(sent) == len(dispatches) == 2
-        assert len({r["request_id"] for r in dispatches}) == 2
+        assert len(sent) == len(dispatches) == 4
+        assert len({r["request_id"] for r in dispatches}) == 4
         assert {r["session_id"] for r in dispatches} == {"session-one", "session-two"}
         assert all(req.headers[REQUEST_ID_HEADER] == record["request_id"] for req, record in zip(sent, dispatches))
         assert all(req.headers["Authorization"] == "Bearer provider-secret-sentinel" for req in sent)
         assert {key: value for key, value in client.default_headers.items() if isinstance(value, str)} == headers_before
+        assert [req.headers["langfuse_session_id"] for req in sent] == ["session-one"] * 2 + ["session-two"] * 2
+        trace_ids = [req.headers["langfuse_trace_id"] for req in sent]
+        assert trace_ids[0] == trace_ids[1] != trace_ids[2] == trace_ids[3]
+        assert all(re.fullmatch("[0-9a-f]{32}", trace_id) for trace_id in trace_ids)
         assert {req.url.path for req in sent} == {"/v1/responses" if backend == "responses" else "/v1/chat/completions"}
     finally:
         handler.cleanup()
