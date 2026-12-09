@@ -71,6 +71,8 @@ def test_trace_headers_are_per_call_and_preserve_authentication(caplog):
         "X-S2S-API-Key": "",
         REQUEST_ID_HEADER: first.request_id,
         "langfuse_session_id": "session-one",
+        "langfuse_generation_name": "llm",
+        "langfuse_trace_name": "speech response",
     }
     first.dispatch()
     assert records(caplog)[0]["request_id"] == first.request_id
@@ -355,6 +357,9 @@ def test_llm_calls_attach_independent_ids_without_changing_shared_client(monkeyp
         trace_ids = [req.headers["langfuse_trace_id"] for req in sent]
         assert trace_ids[0] == trace_ids[1] != trace_ids[2] == trace_ids[3]
         assert all(re.fullmatch("[0-9a-f]{32}", trace_id) for trace_id in trace_ids)
+        assert {(req.headers["langfuse_trace_name"], req.headers["langfuse_generation_name"]) for req in sent} == {
+            ("speech turn", "llm")
+        }
         assert {req.url.path for req in sent} == {"/v1/responses" if backend == "responses" else "/v1/chat/completions"}
     finally:
         handler.cleanup()
