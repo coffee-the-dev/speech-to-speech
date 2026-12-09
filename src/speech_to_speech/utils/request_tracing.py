@@ -70,7 +70,11 @@ class HttpRequestTrace:
             # LiteLLM proxies map langfuse_* headers onto Langfuse trace metadata: one trace per
             # spoken turn (revisions and tool follow-ups included), one Langfuse session per connection.
             headers["langfuse_session_id"] = context.session_id
-            if context.turn_id is not None:
+            headers["langfuse_generation_name"] = "llm"
+            if context.turn_id is None:
+                headers["langfuse_trace_name"] = "speech response"
+            else:
+                headers["langfuse_trace_name"] = "speech turn"
                 headers["langfuse_trace_id"] = uuid5(NAMESPACE_URL, f"{context.session_id}/{context.turn_id}").hex
         return headers
 
